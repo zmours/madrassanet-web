@@ -597,6 +597,8 @@ footer .legal{grid-column:1/-1;border-top:1px solid rgba(255,255,255,.08);paddin
 .form-success .fs-line{display:block;color:var(--muted);margin-top:6px}
 .form-success .fs-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
 .plans-note a{color:var(--indigo);font-weight:600}
+.form-note{margin:12px 0 0;font-size:.8rem;line-height:1.5;color:var(--muted)}
+.form-note a{color:inherit;text-decoration:underline}
 footer .legal a{color:inherit}
 @media (max-width:900px){.final .contact-wrap{grid-template-columns:1fr;gap:36px}}
 @media (max-width:560px){.form-row{grid-template-columns:1fr}.contact-form{padding:20px}}
@@ -1324,6 +1326,7 @@ footer .legal a{color:inherit}
         </div>
         <div id="cf-error" role="alert" style="display:none"></div>
         <button type="submit" id="cf-submit" class="btn btn-lumiere">Envoyer le message →</button>
+        <p class="form-note">Vos coordonnées servent à vous répondre et à vous présenter MadrassaNET. Vous pouvez vous y opposer à tout moment, sur simple réponse à nos mails. <a href="/privacy/">Confidentialité</a></p>
       </div>
 
       <div class="form-success">
@@ -1332,7 +1335,7 @@ footer .legal a{color:inherit}
         <span class="fs-line" id="cf-next">En attendant, ceci peut vous faire gagner du temps :</span>
         <div class="fs-actions">
           <a class="btn btn-lumiere" id="cf-booking" href="#" hidden
-             data-track="Demo - Rendez-vous">Réserver un créneau de 30 min</a>
+             data-track="Demo - Rendez-vous">Réserver une démo de 45 min</a>
           <a class="btn btn-line" id="cf-tour" href="#" hidden
              data-track="Video - Visite guidee">La visite guidée en 3 minutes</a>
           <a class="btn btn-line" href="/blog/"
@@ -1480,22 +1483,22 @@ footer .legal a{color:inherit}
   } catch (e) { /* navigateur sans URLSearchParams : l'objet reste à choisir */ }
 })();
 </script>
-<!-- Formulaire de contact → MadrassaNET API (inchangé : alimente les prospects) -->
+<!-- Formulaire de contact → CRM de prospection (crm.madrassanet.com), l'API MadrassaNET en secours (madrassanet-crm#19) -->
 <script>
 (function() {
-  // ── À RENSEIGNER quand les outils existent (cf. MARKETING.md, lot 0 / F3) ──
-  // Laisser vide masque proprement le bouton correspondant : aucun lien mort
-  // n'est publié.
-  var BOOKING_URL = '';    // ex. 'https://cal.com/madrassanet/demo-30min'
+  // Laisser une URL vide masque proprement le bouton correspondant : aucun
+  // lien mort n'est publié.
+  var BOOKING_URL = 'https://crm.madrassanet.com/rdv';  // réservation d'une démo (CRM)
   var TOUR_VIDEO_URL = ''; // ex. 'https://www.youtube.com/watch?v=XXXXXXXXXXX'
-  // Inscription du prospect dans Brevo, en plus de l'enregistrement côté API.
-  // C'est Brevo qui envoie l'accusé de réception immédiat puis la séquence de
-  // relance (cf. docs/MARKETING_EMAILS_MADRASSANET.md). Tant que l'URL est
-  // vide, rien n'est envoyé. URL à récupérer dans Brevo > Formulaires > Partager.
-  var BREVO_FORM_URL = '';  // ex. 'https://xxxxx.sibforms.com/serve/MUIFAxxxxxxx'
-  var BREVO_FIELDS = { email: 'EMAIL', name: 'NOM', school: 'ECOLE', origin: 'ORIGINE' };
-  var API_BASE = 'https://api.madrassanet.com'; // production
-  // Pour les tests locaux, décommentez la ligne suivante :
+  // La demande part d'abord au CRM : fiche prospect, boîte de réception,
+  // alerte Telegram, accusé de réception à valider. Si le CRM ne répond pas
+  // (réseau, panne, délai dépassé), elle part à l'API MadrassaNET comme avant,
+  // pour qu'aucune demande ne se perde.
+  var CRM_URL  = 'https://crm.madrassanet.com/f/contact';
+  var API_BASE = 'https://api.madrassanet.com'; // secours
+  var DELAI_CRM_MS = 8000;
+  // Pour les tests locaux, décommentez les lignes suivantes :
+  // var CRM_URL  = 'http://localhost:3000/f/contact';
   // var API_BASE = 'http://localhost:8080';
 
   var form    = document.getElementById('contactForm');
@@ -1516,28 +1519,6 @@ footer .legal a{color:inherit}
 
   if (!form) return;
 
-  /**
-   * Inscrit le prospect dans Brevo pour l'accusé de réception et la séquence
-   * de relance. Volontairement « au mieux » : une panne de Brevo ne doit
-   * jamais empêcher l'affichage de la confirmation, la demande étant déjà
-   * enregistrée côté API.
-   */
-  function subscribeToBrevo(email, fullName, schoolName) {
-    if (!BREVO_FORM_URL) { return; }
-    try {
-      var fd = new FormData();
-      fd.append(BREVO_FIELDS.email, email);
-      if (fullName)   { fd.append(BREVO_FIELDS.name, fullName); }
-      if (schoolName) { fd.append(BREVO_FIELDS.school, schoolName); }
-      if (window.mnCampaignLabel) {
-        fd.append(BREVO_FIELDS.origin, window.mnCampaignLabel());
-      }
-      // Formulaire hébergé par Brevo : réponse opaque, on n'attend rien.
-      fetch(BREVO_FORM_URL, { method: 'POST', body: fd, mode: 'no-cors' })
-        .catch(function () {});
-    } catch (e) { /* sans conséquence */ }
-  }
-
   function showError(msg) {
     if (!errBox) return;
     errBox.textContent = msg;
@@ -1546,71 +1527,125 @@ footer .legal a{color:inherit}
   function hideError() {
     if (errBox) errBox.style.display = 'none';
   }
+  function rearmer() {
+    submit.disabled = false;
+    submit.textContent = 'Envoyer le message →';
+  }
+  function afficherSucces(subject) {
+    if (body) body.style.display = 'none';
+    if (success) success.style.display = 'block';
+    if (window.mnTrack) { window.mnTrack('Contact - Demande envoyee', { objet: subject }); }
+  }
+
+  /**
+   * Le formulaire n'a qu'un champ « Nom » : « Amina Benali » donne le prénom
+   * Amina (pour « Bonjour Amina » dans l'accusé de réception). Une civilité en
+   * tête, ou un seul mot, et tout reste dans le nom.
+   */
+  var CIVILITE = /^(m|mr|mme|mlle|monsieur|madame|mademoiselle|dr|pr|frère|frere|sœur|soeur)\.?$/i;
+  function decouperNom(complet) {
+    var mots = complet.split(/\s+/);
+    if (mots.length < 2 || CIVILITE.test(mots[0])) { return { prenom: '', nom: complet }; }
+    return { prenom: mots[0], nom: mots.slice(1).join(' ') };
+  }
+
+  /**
+   * Envoi au CRM. Rend 'ok', 'refus' (le CRM a répondu non : message déjà
+   * affiché) ou 'injoignable' (on passe au secours).
+   */
+  async function envoyerAuCrm(d) {
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var minuteur = ctrl ? setTimeout(function () { ctrl.abort(); }, DELAI_CRM_MS) : null;
+    try {
+      var n = decouperNom(d.fullName);
+      var resp = await fetch(CRM_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl ? ctrl.signal : undefined,
+        body: JSON.stringify({ nom: n.nom, prenom: n.prenom, email: d.email,
+                               telephone: d.phone, ecole: d.schoolName,
+                               objet: d.subject, message: d.message,
+                               origine: d.origin, site: d.honeypot })
+      });
+      if (resp.status === 201) { return 'ok'; }
+      if (resp.status === 429) {
+        showError('Trop de demandes. Veuillez réessayer dans quelques minutes.');
+        return 'refus';
+      }
+      if (resp.status === 400) {
+        showError('Vérifiez les informations saisies (notamment votre email), puis réessayez.');
+        return 'refus';
+      }
+      return 'injoignable';
+    } catch (e) {
+      return 'injoignable';
+    } finally {
+      if (minuteur) clearTimeout(minuteur);
+    }
+  }
+
+  /** Secours : l'ancien circuit (prospects de l'espace Super Admin). */
+  async function envoyerALApi(d) {
+    // L'API limite le message à 2000 caractères : on n'y joint la campagne
+    // d'origine que si elle y tient.
+    var message = d.message;
+    if (d.origin && d.origin !== 'direct') {
+      var suffix = '\n\n---\nOrigine : ' + d.origin;
+      if ((message + suffix).length <= 2000) { message += suffix; }
+    }
+    var resp = await fetch(API_BASE + '/api/public/contact', {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fullName: d.fullName, email: d.email, subject: d.subject,
+                             message: message, schoolName: d.schoolName || null,
+                             phone: d.phone || null, website: d.honeypot || null })
+    });
+    if (resp.status === 429) {
+      showError('Trop de demandes. Veuillez réessayer dans une heure.');
+      return false;
+    }
+    var data = await resp.json();
+    if (data.success) { return true; }
+    showError(data.message || 'Une erreur est survenue. Veuillez réessayer.');
+    return false;
+  }
 
   form.addEventListener('submit', async function(e) {
     e.preventDefault();
     hideError();
 
-    var fullName  = (document.getElementById('cf-name').value  || '').trim();
-    var email     = (document.getElementById('cf-email').value || '').trim();
-    var subject   = (document.getElementById('cf-subject').value || '').trim();
-    var message   = (document.getElementById('cf-message').value || '').trim();
-    var schoolName = (document.getElementById('cf-school').value || '').trim();
-    var phone     = (document.getElementById('cf-phone').value  || '').trim();
-    var honeypot  = (document.getElementById('cf-website').value || '').trim();
-
-    // Attribution : on joint discrètement la campagne d'origine au message,
-    // afin de savoir quel contenu a produit quelle demande. Le back limite le
-    // message à 2000 caractères : on n'ajoute la ligne que si elle y tient.
-    if (window.mnCampaignLabel) {
-      var origin = window.mnCampaignLabel();
-      if (origin && origin !== 'direct') {
-        var suffix = '\n\n---\nOrigine : ' + origin;
-        if ((message + suffix).length <= 2000) { message += suffix; }
-      }
-    }
+    var d = {
+      fullName:   (document.getElementById('cf-name').value    || '').trim(),
+      email:      (document.getElementById('cf-email').value   || '').trim(),
+      subject:    (document.getElementById('cf-subject').value || '').trim(),
+      message:    (document.getElementById('cf-message').value || '').trim(),
+      schoolName: (document.getElementById('cf-school').value  || '').trim(),
+      phone:      (document.getElementById('cf-phone').value   || '').trim(),
+      honeypot:   (document.getElementById('cf-website').value || '').trim(),
+      // Attribution : la campagne d'origine, pour savoir quel contenu a
+      // produit quelle demande.
+      origin:     window.mnCampaignLabel ? window.mnCampaignLabel() : ''
+    };
 
     // Validation côté client
-    if (!fullName) { showError('Veuillez saisir votre nom.'); return; }
-    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { showError('Veuillez saisir un email valide.'); return; }
-    if (!subject)  { showError('Veuillez choisir un objet pour votre demande.'); return; }
-    if (!message)  { showError('Veuillez saisir un message.'); return; }
+    if (!d.fullName) { showError('Veuillez saisir votre nom.'); return; }
+    if (!d.email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)) { showError('Veuillez saisir un email valide.'); return; }
+    if (!d.subject)  { showError('Veuillez choisir un objet pour votre demande.'); return; }
+    if (!d.message)  { showError('Veuillez saisir un message.'); return; }
 
     submit.disabled = true;
     submit.textContent = 'Envoi en cours…';
 
+    var crm = await envoyerAuCrm(d);
+    if (crm === 'ok') { afficherSucces(d.subject); return; }
+    if (crm === 'refus') { rearmer(); return; }
+
     try {
-      var resp = await fetch(API_BASE + '/api/public/contact', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName: fullName, email: email, subject: subject,
-                               message: message, schoolName: schoolName || null,
-                               phone: phone || null, website: honeypot || null })
-      });
-
-      if (resp.status === 429) {
-        showError('Trop de demandes. Veuillez réessayer dans une heure.');
-        submit.disabled = false;
-        submit.textContent = 'Envoyer le message →';
-        return;
-      }
-
-      var data = await resp.json();
-      if (data.success) {
-        if (body) body.style.display = 'none';
-        if (success) success.style.display = 'block';
-        if (window.mnTrack) { window.mnTrack('Contact - Demande envoyee', { objet: subject }); }
-        subscribeToBrevo(email, fullName, schoolName);
-      } else {
-        showError(data.message || 'Une erreur est survenue. Veuillez réessayer.');
-        submit.disabled = false;
-        submit.textContent = 'Envoyer le message →';
-      }
+      if (await envoyerALApi(d)) { afficherSucces(d.subject); return; }
     } catch (err) {
       showError('Impossible d\'envoyer le message. Vérifiez votre connexion et réessayez.');
-      submit.disabled = false;
-      submit.textContent = 'Envoyer le message →';
     }
+    rearmer();
   });
 })();
 </script>
